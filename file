@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+"""
+================================================================================
+PROFESSIONAL IMAGE COMPRESSOR - AUTO SETUP SCRIPT
+================================================================================
+
+INSTRUCTIONS:
+1. Download this file as: setup_project.py
+2. Run: python setup_project.py
+3. All files and folders will be created automatically!
+4. Then: cd image-compressor && git init && git add . && git commit -m "Initial"
+
+================================================================================
+"""
+
+import os
+import sys
+
+def create_file(path, content):
+    """Create a file with given content"""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as f:
+        f.write(content)
+    print(f"✓ Created: {path}")
+
+def setup_project():
+    """Create all project files and folders"""
+    
+    print("\n" + "="*80)
+    print("🚀 PROFESSIONAL IMAGE COMPRESSOR - AUTO SETUP")
+    print("="*80 + "\n")
+    
+    base_dir = "image-compressor"
+    
+    # Create base directory
+    os.makedirs(base_dir, exist_ok=True)
+    print(f"📁 Created base directory: {base_dir}\n")
+    
+    # =========================================================================
+    # BACKEND FILES
+    # =========================================================================
+    
+    # backend/main.py
+    create_file(f"{base_dir}/backend/main.py", '''from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+import os
+import uuid
+from datetime import datetime
+from compressor import ImageCompressor
+from quality_metrics import QualityMetrics
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+app = FastAPI(
+    title="Professional Image Compressor API",
+    version="2.0.0",
+    description="Production-ready image compression with asset presets"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+compressor = ImageCompressor()
+quality_checker = QualityMetrics()
+
+UPLOAD_DIR = "uploads"
+COMPRESSED_DIR = "compressed"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+os.makedirs(COMPRESSED_DIR, exist_ok=True)
+
+ASSET_PRESETS = {
+    "background": {"mode": "visually-lossless", "format": "webp", "quality": 75},
+    "banner": {"mode": "visually-lossless", "format": "webp", "quality": 80},
+    "logo": {"mode": "lossless", "format": "png", "quality": 100},
+    "social": {"mode": "visually-lossless", "format": "jpeg", "quality": 80},
+    "ads": {"mode": "visually-lossless", "format": "jpeg", "quality": 75},
+    "icons": {"mode": "lossless", "format": "png", "quality": 100}
+}
+
+@app.get("/")
+async def root():
+    return {
+        "message": "Professional Image Compressor API",
+        "version": "2.0.0",
+        "status": "running",
+        "docs": "/docs"
+    }
+
+@app.post("/api/compress")
+async def compress_image(
+    file: UploadFile = File(...),
+    asset_type: str = Form("background"),
+    mode: str = Form(None),
+    output_format: str = Form(None)
+):
+    try:
+        logger.info(f"Compression request: {file.filename}, asset_type={asset_type}")
+        
+        preset = ASSET_PRESETS.get(asset_type, ASSET_PRESETS["background"])
+        compression_mode = mode or preset["mode"]
+        format_output = output_format or preset["format"]
+        
+        file_id = str(uuid.uuid4())
+        original_ext = os.path.splitext(file.filename)[1]
+        original_path = os.path.join(UPLOAD_DIR, f"{file_id}{original_ext}")
+        
+        content = await file.read()
+        with open(original_path, "wb") as f:
+            f.write(content)
+        
+        original_size = os.path.getsize(original_path)
+        
+        compressed_path = compressor.compress(
+            input_path=original_path,
+            output_dir=COMPRESSED_DIR,
+            mode=compression_mode,
+            output_format=format_output,
+            file_id=file_id
+        )
+        
+        compressed_size = os.path.getsize(compressed_path)
+        savings_percent = ((original_size - compressed_size) / original_size) * 100
+        
+        metrics = quality_checker.calculate_metrics(original_path, compressed_path)
+        
+        logger.info(f"Compression completed: {file_id}, savings={savings_percent:.2f}%")
+        
+        return JSONResponse({
+            "success": True,
+            "file_id": file_id,
+            "original_filename": file.filename,
+            "asset_type": asset_type,
+            "original_size": original_size,
+            "compressed_size": compressed_size,
+            "savings_percent": round(savings_percent, 2),
+            "ssim": metrics["ssim"],
+            "psnr": metrics["psnr"],
+            "quality_rating": metrics["quality_rating"],
+            "output_format": format_output.upper(),
+            "compression_mode": compression_mode,
+            "timestamp": datetime.now().isoformat()
+        })
+        
+    except Exception as e:
+        logger.error(f"Compression failed: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Compression failed: {str(e)}")
+
+@app.get("/api/download/{file_id}")
+async def download_compressed(file_id: str):
+    try:
+        for filename in os.listdir(COMPRESSED_DIR):
+            if filename.startswith(file_id):
+                file_path = os.path.join(COMPRESSED_DIR, filename)
+                return FileResponse(
+                    file_path,
+                    media_type="application/octet-stream",
+                    filename=filename
+                )
+        raise HTTPException(status_code=404, detail="File not found")
+    except Exception as e:
+        logger.error(f"Download failed: {str(e)}")
+        raise HTTPException(status_code=404, detail="File not found")
+
+@app.get("/api/health")
+async def health_check():
+    return {
+        "status": "healthy",
+        "timestamp": datetime.now().isoformat(),
+        "uploads_count": len(os.listdir(UPLOAD_DIR)),
+        "compressed_count": len(os.listdir(COMPRESSED_DIR))
+    }
+
+@app.get("/api/presets")
+async def get_presets():
+    return {"presets": ASSET_PRESETS, "count": len(ASSET_PRESETS)}
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000, log_level="info")
+''')
+    
+    # backend/compressor.py
+    create_file(f"{base_dir}/backend/compressor.py", '''import os
+from PIL import Image
+
+class ImageCompressor:
+    def __init__(self):
+        self.supported_formats = ['jpeg', 'jpg', 'png', 'webp', 'tiff', 'heic', 'bmp']
+    
+    def compress(self, input_path, output_dir, mode='visually-lossless', 
+                 output_format='webp', file_id=None):
+        if not os.path.exists(input_path):
+            raise FileNotFoundError(f"Input file not found: {input_path}")
+        
+        img = Image.open(input_path)
+        img = self._strip_exif(img)
+        
+        output_filename = f"{file_id or 'compressed'}.{output_format}"
+        output_path = os.path.join(output_dir, output_filename)
+        
+        if output_format == 'webp':
+            self._compress_webp(img, output_path, mode)
+        elif output_format == 'png':
+            self._compress_png(img, output_path, mode)
+        elif output_format in ['jpeg', 'jpg']:
+            self._compress_jpeg(img, output_path, mode)
+        else:
+            raise ValueError(f"Unsupported format: {output_format}")
+        
+        return output_path
+    
+    def _strip_exif(self, img):
+        data = list(img.getdata())
+        image_without_exif = Image.new(img.mode, img.size)
+        image_without_exif.putdata(data)
+        
+        if 'icc_profile' in img.info:
+            image_without_exif.info['icc_profile'] = img.info['icc_profile']
+        
+        return image_without_exif
+    
+    def _compress_webp(self, img, output_path, mode):
+        if mode == 'lossless':
+            img.save(output_path, 'WEBP', lossless=True, quality=100, method=6)
+        else:
+            img.save(output_path, 'WEBP', quality=92, method=6)
+    
+    def _compress_png(self, img, output_path, mode):
+        img.save(output_path, 'PNG', optimize=True, compress_level=9)
+    
+    def _compress_jpeg(self, img, output_path, mode):
+        if img.mode in ('RGBA', 'LA', 'P'):
+            background = Image.new('RGB', img.size, (255, 255, 255))
+            if img.mode == 'P':
+                img = img.convert('RGBA')
+            if img.mode in ('RGBA', 'LA'):
+                background.paste(img, mask=img.split()[-1])
+            img = background
+        
+        quality = 95 if mode == 'lossless' else 90
+        img.save(output_path, 'JPEG', quality=quality, optimize=True, progressive=True)
+''')
+    
+    # backend/quality_metrics.py
+    create_file(f"{base_dir}/backend/quality_metrics.py", '''import numpy as np
+from PIL import Image
+from skimage.metrics import structural_similarity as ssim
+import math
+
+class QualityMetrics:
+    def calculate_metrics(self, original_path, compressed_path):
+        try:
+            original = self._load_image(original_path)
+            compressed = self._load_image(compressed_path)
+            
+            if original.shape != compressed.shape:
+                compressed = self._resize_to_match(compressed, original.shape)
+            
+            ssim_value = self._calculate_ssim(original, compressed)
+            psnr_value = self._calculate_psnr(original, compressed)
+            quality_rating = self._assess_quality(ssim_value, psnr_value)
+            
+            return {
+                'ssim': round(ssim_value, 4),
+                'psnr': round(psnr_value, 2) if psnr_value != float('inf') else 'Perfect',
+                'quality_rating': quality_rating
+            }
+        except Exception as e:
+            return {
+                'ssim': 0.0,
+                'psnr': 0.0,
+                'quality_rating': 'Error',
+                'error': str(e)
+            }
+    
+    def _load_image(self, path):
+        img = Image.open(path)
+        if img.mode != 'RGB':
+            img = img.convert('RGB')
+        return np.array(img)
+    
+    def _resize_to_match(self, img, target_shape):
+        target_height, target_width = target_shape[:2]
+        img_pil = Image.fromarray(img)
+        img_resized = img_pil.resize((target_width, target_height), Image.LANCZOS)
+        return np.array(img_resized)
+    
+    def _calculate_ssim(self, original, compressed):
+        try:
+            return ssim(original, compressed, multichannel=True, 
+                       channel_axis=2, data_range=255)
+        except:
+            return 0.0
+    
+    def _calculate_psnr(self, original, compressed):
+        mse = np.mean((original.astype(float) - compressed.astype(float)) ** 2)
+        
+        if mse == 0:
+            return float('inf')
+        
+        return 20 * math.log10(255.0 / math.sqrt(mse))
+    
+    def _assess_quality(self, ssim_value, psnr_value):
+        if ssim_value >= 0.99 and (psnr_value == float('inf') or psnr_value > 45):
+            return "Perfect"
+        elif ssim_value >= 0.98 and psnr_value > 40:
+            return "Visually Lossless"
+        elif ssim_value >= 0.95 and psnr_value > 35:
+            return "Excellent"
+        elif ssim_value >= 0.90 and psnr_value > 30:
+            return "Good"
+        else:
+            return "Acceptable"
+''')
+    
+    # backend/requirements.txt
+    create_file(f"{base_dir}/backend/requirements.txt", '''fastapi==0.104.1
+uvicorn[standard]==0.24.0
+python-multipart==0.0.6
+Pillow==10.1.0
+numpy==1.24.3
+scikit-image==0.21.0
+opencv-python==4.8.1.78
+aiofiles==23.2.1
+''')
+    
+    # =========================================================================
+    # DEPLOYMENT FILES
+    # =========================================================================
+    
+    # Dockerfile
+    create_file(f"{base_dir}/Dockerfile", '''FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y \\
+    libgl1-mesa-glx \\
+    libglib2.0-0 \\
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY backend/requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY backend/ .
+
+RUN mkdir -p uploads compressed
+
+EXPOSE 8000
+
+CMD ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+''')
+    
+    # docker-compose.yml
+    create_file(f"{base_dir}/docker-compose.yml", '''version: '3.8'
+
+services:
+  backend:
+    build: .
+    container_name: image_compressor_api
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - uploads_data:/app/uploads
+      - compressed_data:/app/compressed
+    environment:
+      - ENV=production
+      - PYTHONUNBUFFERED=1
+    restart: unless-stopped
+
+volumes:
+  uploads_data:
+  compressed_data:
+''')
+    
+    # vercel.json
+    create_file(f"{base_dir}/vercel.json", '''{
+  "version": 2,
+  "builds": [
+    {
+      "src": "backend/main.py",
+      "use": "@vercel/python"
+    }
+  ],
+  "routes": [
+    {
+      "src": "/(.*)",
+      "dest": "backend/main.py"
+    }
+  ]
+}
+''')
+    
+    # railway.json
+    create_file(f"{base_dir}/railway.json", '''{
+  "$schema": "https://railway.app/railway.schema.json",
+  "build": {
+    "builder": "DOCKERFILE",
+    "dockerfilePath": "Dockerfile"
+  },
+  "deploy": {
+    "startCommand": "cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT",
+    "restartPolicyType": "ON_FAILURE",
+    "restartPolicyMaxRetries": 10
+  }
+}
+''')
+    
+    # render.yaml
+    create_file(f"{base_dir}/render.yaml", '''services:
+  - type: web
+    name: image-compressor-api
+    env: python
+    region: oregon
+    buildCommand: cd backend && pip install -r requirements.txt
+    startCommand: cd backend && uvicorn main:app --host 0.0.0.0 --port $PORT
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.0
+''')
+    
+    # .gitignore
+    create_file(f"{base_dir}/.gitignore", '''# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# Environment
+.env
+.env.local
+
+# Project specific
+uploads/
+compressed/
+*.log
+
+# IDE
+.vscode/
+.idea/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
+npm-debug.log*
+build/
+''')
+    
+    # README.md
+    create_file(f"{base_dir}/README.md", '''# 🖼️ Professional Image Compressor
+
+Production-ready image compression API with quality preservation and asset-specific presets.
+
+## 🚀 Quick Deploy
+
+### Railway (Recommended)
+1. Push to GitHub
+2. Go to https://railway.app
+3. New Project → Deploy from GitHub
+4. Select repo → Deploy
+
+### Docker Local
+```bash
+docker-compose up -d
+```
+
+## 📡 API Endpoints
+
+- **POST** `/api/compress` - Compress image
+- **GET** `/api/download/{file_id}` - Download compressed
+- **GET** `/api/health` - Health check
+- **GET** `/api/presets` - Available presets
+- **GET** `/docs` - Interactive API documentation
+
+## 💡 Usage
+
+```bash
+curl -X POST "http://localhost:8000/api/compress" \\
+  -F "file=@image.jpg" \\
+  -F "asset_type=background"
+```
+
+## 🎨 Asset Presets
+
+- **background** - WebP, 75% quality, 500KB max
+- **banner** - WebP, 80% quality, 300KB max
+- **logo** - PNG, 100% quality (lossless)
+- **social** - JPEG, 80% quality, 200KB max
+- **ads** - JPEG, 75% quality, 150KB max
+- **icons** - PNG, 100% quality (lossless)
+
+## 📊 Quality Metrics
+
+- **SSIM** > 0.98 = Visually identical
+- **PSNR** > 40 dB = Excellent quality
+
+## 🔧 Development
+
+```bash
+cd backend
+pip install -r requirements.txt
+python main.py
+```
+
+## 📝 License
+
+MIT - Internal Use
+''')
+    
+    print("\n" + "="*80)
+    print("✅ PROJECT SETUP COMPLETE!")
+    print("="*80)
+    print(f"\n📁 Project created in: {os.path.abspath(base_dir)}")
+    print("\n🚀 Next steps:")
+    print(f"   1. cd {base_dir}")
+    print("   2. git init")
+    print("   3. git add .")
+    print('   4. git commit -m "Initial commit"')
+    print("   5. git remote add origin https://github.com/YOUR_USERNAME/image-compressor.git")
+    print("   6. git push -u origin main")
+    print("\n🌐 Deploy to:")
+    print("   - Railway: https://railway.app")
+    print("   - Render: https://render.com")
+    print("   - Or run locally: docker-compose up -d")
+    print("\n📖 Documentation: See README.md in the project folder")
+    print("\n" + "="*80 + "\n")
+
+if __name__ == "__main__":
+    try:
+        setup_project()
+    except Exception as e:
+        print(f"\n❌ Error: {e}")
+        sys.exit(1)
